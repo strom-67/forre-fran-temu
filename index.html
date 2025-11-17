@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Advanced Top‑Down Shooter — Kopiera till GitHub</title>
+  <style>
+    :root{
+      --bg:#0b1020; --fg:#e6f0ff; --accent:#4dd0e1; --danger:#ff6b6b; --muted:#8b98b3;
+      --card:#0f1724; --glass: rgba(255,255,255,0.03);
+    }
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial; background: radial-gradient(1200px 600px at 10% 10%, rgba(77,208,225,0.06), transparent), var(--bg); color:var(--fg)}
+    .wrap{display:flex;flex-direction:column;gap:12px;padding:14px;max-width:1200px;margin:0 auto}
+    header{display:flex;align-items:center;gap:12px}
+    h1{font-size:18px;margin:0}
+    .controls{display:flex;gap:8px;align-items:center;margin-left:auto;font-size:13px;color:var(--muted)}
+    #gameCanvas{display:block;width:100%;height:64vh;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,0.6);background:linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0.00));}
+    .hud{display:flex;gap:12px;align-items:center}
+    .panel{background:var(--card);padding:8px;border-radius:10px;backdrop-filter: blur(6px);box-shadow:0 4px 14px rgba(3,6,15,0.6);}
+    .muted{color:var(--muted);font-size:13px}
+    button{background:var(--accent);border:none;padding:8px 10px;border-radius:8px;color:#042;cursor:pointer;font-weight:600}
+    button.secondary{background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--fg)}
+    footer{font-size:13px;color:var(--muted)}
+    /* mobile controls */
+    .touch-controls{position:fixed;right:12px;bottom:12px;display:none;gap:10px}
+    .joystick, .firepad{width:110px;height:110px;border-radius:50%;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));box-shadow:inset 0 -6px 12px rgba(0,0,0,0.6);}
+    @media(max-width:700px){.touch-controls{display:flex}}
+    /* small helpers */
+    .large{font-size:16px;font-weight:700}
+    .right{margin-left:auto}
+    pre{white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Advanced Top‑Down Shooter</h1>
+        <div class="muted">Kör direkt i webbläsaren — kopiera filen till GitHub och hosta via GitHub Pages</div>
+      </div>
+      <div class="controls panel">
+        <span class="muted">Kontroller:</span>
+        <span style="margin-left:8px">WASD / Piltangenter</span>
+        <span style="margin-left:8px">Mus för sikte & klick skjuta</span>
+      </div>
+    </header>
+
+    <canvas id="gameCanvas" width="1280" height="720"></canvas>
+
+    <div class="hud">
+      <div class="panel large" id="scorePanel">Score: 0</div>
+      <div class="panel" id="statPanel">Health: 100 | Ammo: ∞ | Wave: 0</div>
+      <div class="panel right">
+        <button id="btnRestart">Starta / Starta om</button>
+        <button class="secondary" id="btnToggleAI">Sänk AI (lätt)</button>
+      </div>
+    </div>
+
+    <footer class="muted">Byt filnamn till <code>index.html</code> i ditt repo för GitHub Pages. Spelet är helt klient‑sidigt.</footer>
+  </div>
+
+  <div class="touch-controls">
+    <div class="joystick" id="joy"></div>
+    <div class="firepad" id="firepad"></div>
+  </div>
+
+<script>
+// Advanced Top-Down Shooter (single-file)
+// Features:
+// - smooth physics, player rotation toward cursor, mouse or touch support
+// - enemies with simple AI, spawning waves, bullets with collisions
+// - particle effects, pickups (health), scoring, pause/restart
+// - scales to viewport, mobile touch joystick support
+
+(()=>{
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  let W = canvas.width, H = canvas.height;
+  function fit(){
+    const ratio = 16/9;
+    const maxW = Math.min(window.innerWidth-28, 1400);
+    const width = maxW;
+    const height = Math.round(width/ratio);
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    // internal resolution stays constant for deterministic behavior
+  }
+  fit();
+  window.addEventListener('resize', fit);
+
+  // Game state
+  const G = {
+    running:false, score:0, wave:0, difficulty:1, isEasy:false
+  };
+  const uiScore = document.getElementById('scorePanel');
+  const uiStats = document.getElementById('statPanel');
+  const btnRestart = document.getElementById('btnRestart');
+  const btnToggleAI = document.getElementById('btnToggleAI');
+
+  // Utilities
+  function rand(a,b){return Math.random()*(b-a)+a}
+  function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+  function dist(a,b){const dx=a.x-b.x, dy=a.y-b.y; return Math.hypot(dx,dy)}
+
+  // Entities
+  class Player{
+    constructor(){this.x=W/2; this.y=H/2; this.r=16; this.speed=220; this.vx=0; this.vy=0; this.health=100; this.reload=0;}
+    update(dt,input){
+      // movement from input vector (keyboard/touch)
+      const inVec = input.move;
+      const sp = this.speed * (1 - 0.25*(G.isEasy?0.25:0));
+      this.vx = this.vx*0.8 + inVec.x*sp*dt*4;
+      this.vy = this.vy*0.8 + inVec.y*sp*dt*4;
+      this.x += this.vx*dt; this.y += this.vy*dt;
+      // clamp inside arena
+      this.x = clamp(this.x, 10, W-10); this.y = clamp(this.y, 10, H-10);
+      if(this.reload>0) this.reload -= dt;
+    }
+    draw(ctx,aim){
+      ctx.save(); ctx.translate(this.x,this.y);
+      // body
+      ctx.beginPath(); ctx.arc(0,0,this.r,0,Math.PI*2); ctx.fillStyle='#1f8fb3'; ctx.fill();
+      // gun barrel toward aim
+      const ang = Math.atan2(aim.y - this.y, aim.x - this.x);
+      ctx.rotate(ang);
+      ctx.fillStyle='#072b35'; ctx.fillRect(this.r*0.3, -6, 18, 12);
+      // eye/indicator
+      ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.beginPath(); ctx.arc(-4,-4,3,0,Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  class Bullet{
+    constructor(x,y,dx,dy,owner){this.x=x;this.y=y;this.dx=dx;this.dy=dy;this.owner=owner;this.speed=700;this.life=2;this.r=4}
+    update(dt){this.x+=this.dx*this.speed*dt; this.y+=this.dy*this.speed*dt; this.life-=dt}
+    draw(ctx){ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fillStyle=this.owner==='player'?'#ffd36b':'#ff6b6b'; ctx.fill();}
+  }
+
+  class Enemy{
+    constructor(x,y,type=0){this.x=x;this.y=y;this.r=14; this.health= type===0?25:60; this.type=type; this.speed = type===0?60:35; this.shootTimer = rand(2.2, 3.4);}
+    update(dt,player){
+      const d = Math.atan2(player.y - this.y, player.x - this.x);
+      // simple pursuit with occasional strafing for bigger enemies
+      const strafe = (this.type===1)?Math.sin(Date.now()/300 + this.x)*0.6:0;
+      this.x += Math.cos(d+strafe)*this.speed*dt; this.y += Math.sin(d+strafe)*this.speed*dt;
+      this.shootTimer -= dt;
+      if(this.shootTimer <= 0){ this.shootTimer = rand(2.8, 4.6); return {x:this.x,y:this.y,dx:Math.cos(d),dy:Math.sin(d)} }
+      return null;
+    }
+    draw(ctx){ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fillStyle=this.type===0? '#b33':'#7d3'; ctx.fill();}
+  }
+
+  class Particle{constructor(x,y,dx,dy,life,color,r){this.x=x;this.y=y;this.dx=dx;this.dy=dy;this.life=life;this.color=color;this.r=r}
+    update(dt){this.x+=this.dx*dt; this.y+=this.dy*dt; this.life-=dt}
+    draw(ctx){ctx.globalAlpha = clamp(this.life,0,1); ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fillStyle=this.color; ctx.fill(); ctx.globalAlpha=1}
+  }
+
+  // Game containers
+  const player = new Player();
+  let enemies = [];
+  let bullets = [];
+  let particles = [];
+  let pickups = [];
+
+  // Input handling
+  const input = {keys:{}, mouse:{x:W/2,y:H/2,down:false}, move:{x:0,y:0}};
+  window.addEventListener('keydown', e=>{input.keys[e.key.toLowerCase()]=true; if(e.key===' '){e.preventDefault()} });
+  window.addEventListener('keyup', e=>{input.keys[e.key.toLowerCase()]=false});
+  canvas.addEventListener('mousemove', e=>{const rect=canvas.getBoundingClientRect(); const sx = e.clientX-rect.left; const sy = e.clientY-rect.top; const scaleX = canvas.width/rect.width; const scaleY = canvas.height/rect.height; input.mouse.x = sx*scaleX; input.mouse.y = sy*scaleY});
+  canvas.addEventListener('mousedown', e=>{input.mouse.down=true});
+  window.addEventListener('mouseup', e=>{input.mouse.down=false});
+
+  // Touch support (basic)
+  let touchId = null;
+  const joy = document.getElementById('joy');
+  const firepad = document.getElementById('firepad');
+  function clampTouch(v,xMin,xMax){return Math.max(xMin,Math.min(xMax,v))}
+  // simple virtual joystick by using touch events on the left-bottom area
+  joy.addEventListener('touchstart',e=>{e.preventDefault(); const t = e.changedTouches[0]; touchId = t.identifier; handleJoy(t)});
+  joy.addEventListener('touchmove',e=>{e.preventDefault(); for(const t of e.changedTouches) if(t.identifier===touchId) handleJoy(t)});
+  joy.addEventListener('touchend',e=>{for(const t of e.changedTouches) if(t.identifier===touchId){ touchId=null; input.move.x=0; input.move.y=0 }});
+  function handleJoy(t){const rect = joy.getBoundingClientRect(); const cx = rect.left + rect.width/2; const cy = rect.top + rect.height/2; const dx = t.clientX - cx; const dy = t.clientY - cy; const nx = clamp(dx/(rect.width/2), -1, 1); const ny = clamp(dy/(rect.height/2), -1, 1); input.move.x = nx; input.move.y = ny }
+  firepad.addEventListener('touchstart',e=>{e.preventDefault(); input.mouse.down=true});
+  firepad.addEventListener('touchend',e=>{input.mouse.down=false});
+
+  // Spawn logic
+  function spawnWave(){
+    G.wave++;
+    const count = 2 + Math.floor(G.wave * 0.8);
+    for(let i=0;i<count;i++){
+      const side = Math.floor(rand(0,4));
+      const margin = 50; let x,y;
+      if(side===0){ x = rand(0,W); y = -margin }
+      if(side===1){ x = W+margin; y = rand(0,H) }
+      if(side===2){ x = rand(0,W); y = H+margin }
+      if(side===3){ x = -margin; y = rand(0,H) }
+      const type = Math.random() < Math.min(0.12, 0.02*G.wave) ? 1 : 0; // occasional tank enemy
+      enemies.push(new Enemy(x,y,type));
+    }
+  }
+
+  // Shooting
+  function playerShoot(targetX,targetY){
+    if(player.reload > 0) return;
+    const dx = targetX - player.x; const dy = targetY - player.y; const d = Math.hypot(dx,dy);
+    const nx = dx/d, ny = dy/d;
+    bullets.push(new Bullet(player.x + nx*(player.r+8), player.y + ny*(player.r+8), nx, ny, 'player'));
+    player.reload = 0.12; // fire rate
+    // muzzle particle
+    for(let i=0;i<8;i++) particles.push(new Particle(player.x,player.y, nx*rand(80,220)+rand(-120,120), ny*rand(80,220)+rand(-120,120), 0.6, 'rgba(255,210,110,0.9)', 2));
+  }
+
+  // enemy shoot
+  function enemyShoot(x,y,dx,dy){ bullets.push(new Bullet(x + dx*20, y + dy*20, dx, dy, 'enemy')) }
+
+  // pickups
+  function spawnPickup(x,y){ pickups.push({x,y,type:'health',r:8,ttl:12}) }
+
+  // collision helpers
+  function circleHit(a,b){ return (a.x-b.x)**2 + (a.y-b.y)**2 < (a.r+b.r)**2 }
+
+  // main update
+  let last = performance.now();
+  let waveTimer = 1.5; // initial delay
+
+  function resetGame(){
+    G.running = true; G.score = 0; G.wave = 0; enemies = []; bullets = []; particles=[]; pickups=[]; player.x=W/2; player.y=H/2; player.health=100; waveTimer = 1.0; G.isEasy=false; btnToggleAI.textContent='Sänk AI (lätt)';
+  }
+  resetGame();
+
+  btnRestart.addEventListener('click', ()=>resetGame());
+  btnToggleAI.addEventListener('click', ()=>{ G.isEasy = !G.isEasy; btnToggleAI.textContent = G.isEasy? 'AI: LÄTT (ON)':'Sänk AI (lätt)'; });
+
+  function update(){
+    const now = performance.now(); const dt = Math.min(0.033, (now - last)/1000); last = now;
+    if(!G.running){requestAnimationFrame(update); return}
+
+    // input -> movement vector
+    const k = input.keys;
+    let mx = 0, my = 0;
+    if(k['w'] || k['arrowup']) my -= 1; if(k['s'] || k['arrowdown']) my += 1;
+    if(k['a'] || k['arrowleft']) mx -= 1; if(k['d'] || k['arrowright']) mx += 1;
+    const mag = Math.hypot(mx,my) || 1;
+    input.move.x = (input.move.x*0.8) + (mx/mag)*0.2; input.move.y = (input.move.y*0.8) + (my/mag)*0.2;
+
+    player.update(dt,input);
+
+    // auto-shoot for mouse/touch hold
+    if(input.mouse.down){ playerShoot(input.mouse.x, input.mouse.y) }
+
+    // update bullets
+    for(let i=bullets.length-1;i>=0;i--){ const b=bullets[i]; b.update(dt); if(b.life<=0 || b.x< -50 || b.x>W+50 || b.y<-50 || b.y>H+50) bullets.splice(i,1) }
+
+    // update enemies
+    for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i]; const shot = e.update(dt,player);
+      if(shot) {
+        // enemy shoots less frequently if easy
+        if(!G.isEasy || Math.random()<0.5) enemyShoot(shot.x,shot.y,shot.dx,shot.dy);
+      }
+      // collisions with bullets
+      for(let j=bullets.length-1;j>=0;j--){ const b=bullets[j]; if(b.owner==='player' && ((b.x-e.x)**2 + (b.y-e.y)**2 < (b.r+e.r)**2)){ e.health -= 20; bullets.splice(j,1); G.score += 5; particles.push(new Particle(b.x,b.y,rand(-80,80),rand(-80,80),0.6,'rgba(255,180,60,0.9)',3)); if(e.health<=0){ // death
+            for(let p=0;p<12;p++) particles.push(new Particle(e.x,e.y, rand(-160,160), rand(-160,160), rand(0.6,1.0), 'rgba(255,140,90,0.9)', 3));
+            if(Math.random()<0.12) spawnPickup(e.x,e.y);
+            enemies.splice(i,1); G.score += 30; break; } }
+      }
+      // touch player
+      if((e.x-player.x)**2 + (e.y-player.y)**2 < (e.r+player.r)**2){ player.health -= 28*dt*(G.isEasy?0.5:1); for(let p=0;p<6;p++) particles.push(new Particle(player.x,player.y, rand(-120,120),rand(-120,120),0.4,'rgba(255,80,80,0.9)',2)) }
+    }
+
+    // bullets hitting player
+    for(let i=bullets.length-1;i>=0;i--){const b=bullets[i]; if(b.owner==='enemy' && (b.x-player.x)**2 + (b.y-player.y)**2 < (b.r+player.r)**2){ player.health -= 12; bullets.splice(i,1); for(let p=0;p<6;p++) particles.push(new Particle(player.x,player.y, rand(-140,140), rand(-140,140), 0.4,'rgba(255,60,60,0.9)',2)) }}
+
+    // pickups
+    for(let i=pickups.length-1;i>=0;i--){const p=pickups[i]; p.ttl-=dt; if(p.ttl<=0){pickups.splice(i,1); continue} if((p.x-player.x)**2 + (p.y-player.y)**2 < (p.r+player.r)**2){ player.health = Math.min(100, player.health+35); pickups.splice(i,1); G.score += 20 }}
+
+    // particles update
+    for(let i=particles.length-1;i>=0;i--){particles[i].update(dt); if(particles[i].life<=0) particles.splice(i,1)}
+
+    // spawn waves if none
+    if(enemies.length===0){ waveTimer -= dt; if(waveTimer<=0){ spawnWave(); waveTimer = clamp(6 - G.wave*0.12, 3.2, 10); }}
+
+    // UI
+    uiScore.textContent = 'Score: ' + Math.floor(G.score);
+    uiStats.textContent = 'Health: ' + Math.floor(player.health) + ' | Bullets: ∞ | Wave: ' + G.wave;
+
+    // game over
+    if(player.health <= 0){ G.running=false; uiStats.textContent += '  — GAME OVER'; }
+
+    // simple difficulty scaling
+    G.difficulty = 1 + G.wave*0.1;
+
+    render();
+    requestAnimationFrame(update);
+  }
+
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    // background grid
+    ctx.save();
+    ctx.fillStyle = '#071022'; ctx.fillRect(0,0,W,H);
+    ctx.translate(0.5,0.5);
+    ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1;
+    const cell = 48; for(let x=0;x<W;x+=cell){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke() }
+    for(let y=0;y<H;y+=cell){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke() }
+    ctx.restore();
+
+    // pickups
+    for(const p of pickups){ ctx.beginPath(); ctx.fillStyle='#6af'; ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill() }
+
+    // particles
+    for(const p of particles) p.draw(ctx);
+
+    // bullets
+    for(const b of bullets) b.draw(ctx);
+
+    // enemies
+    for(const e of enemies) e.draw(ctx);
+
+    // player
+    const aim = {x: input.mouse.x, y: input.mouse.y}; player.draw(ctx, aim);
+
+    // overlays
+    // health bar
+    ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(12,12,220,18); ctx.fillStyle='#2bceda'; ctx.fillRect(12,12, 220*(player.health/100),18);
+    ctx.strokeStyle='rgba(255,255,255,0.04)'; ctx.strokeRect(12,12,220,18);
+    ctx.fillStyle='rgba(255,255,255,0.9)'; ctx.font='13px system-ui'; ctx.fillText('HP', 14, 26);
+
+    // debug small text
+    ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.font='11px system-ui'; ctx.fillText('Enemies: '+enemies.length, 12, H-10);
+  }
+
+  // start loop
+  requestAnimationFrame(update);
+
+})();
+</script>
+</body>
+</html>
